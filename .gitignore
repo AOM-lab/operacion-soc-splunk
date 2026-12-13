@@ -1,0 +1,8 @@
+# Licencias de Splunk: son personales, nunca al repositorio
+*.License
+*.license
+*.lic
+
+# Archivos locales con contraseñas
+*.local.yml
+.env

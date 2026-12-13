@@ -1,0 +1,79 @@
+# MON01: disco, red del lab y hora. Lab de SOC con Splunk: sin Wazuh (Splunk se instala a mano).
+# Requisito: el disco de datos de Hyper-V (lo anade Vagrant al hacer up).
+
+- name: MON01 - sistema
+  hosts: MON01
+  gather_facts: false
+  vars:
+    dns_dc: "{{ groups['dominio'] | map('extract', hostvars, 'ip_lab') | list }}"
+  tasks:
+    # Disco: la plantilla de Ubuntu deja la mitad del disco sin usar (LVM) y
+    # Hyper-V le anade un segundo disco de 40 GB (hyperv/agregar-disco.ps1).
+    # Los dos se suman a /. La base de datos de vulnerabilidades de Wazuh ocupa
+    # unos 13 GB y Wazuh recomienda 50 GB para los datos.
+    - name: Detectar el disco de datos anadido en caliente
+      ansible.builtin.shell: for h in /sys/class/scsi_host/host*/scan; do echo "- - -" > $h; done
+      changed_when: false
+
+    - name: Disco de datos dentro del grupo de volumenes
+      community.general.lvg:
+        vg: ubuntu-vg
+        pvs: /dev/sda3,/dev/sdb
+
+    - name: Usar todo el espacio en /
+      community.general.lvol:
+        vg: ubuntu-vg
+        lv: ubuntu-lv
+        size: 100%VG
+        resizefs: true
+
+    # Tarjeta del lab localizada por su MAC (como en los Windows), IP fija y
+    # ruta a las demas redes por FW01 (para responder a los agentes).
+    - name: Red del lab
+      ansible.builtin.copy:
+        dest: /etc/netplan/60-lab.yaml
+        mode: "0600"
+        content: |
+          network:
+            version: 2
+            ethernets:
+              lab:
+                match:
+                  macaddress: "{{ mac_lab }}"
+                set-name: lab
+                addresses: [{{ ip_lab }}/24]
+                routes:
+                  - to: {{ red_lab }}
+                    via: {{ gw_lab }}
+                  # Salida por defecto por FW01. Metrica 200: mientras exista la
+                  # tarjeta de aprovisionamiento, manda la suya
+                  - to: default
+                    via: {{ gw_lab }}
+                    metric: 200
+                nameservers:
+                  addresses: {{ dns_dc }}
+                  search: [{{ dominio_dns }}]
+      notify: Aplicar netplan
+
+    # Hora por NTP desde FW01, como el resto del lab
+    - name: Carpeta de configuracion de timesyncd
+      ansible.builtin.file:
+        path: /etc/systemd/timesyncd.conf.d
+        state: directory
+        mode: "0755"
+
+    - name: Hora desde FW01
+      ansible.builtin.copy:
+        dest: /etc/systemd/timesyncd.conf.d/lab.conf
+        content: |
+          [Time]
+          NTP={{ gw_lab }}
+      notify: Reiniciar timesyncd
+
+  handlers:
+    - name: Aplicar netplan
+      ansible.builtin.command: netplan apply
+    - name: Reiniciar timesyncd
+      ansible.builtin.service:
+        name: systemd-timesyncd
+        state: restarted

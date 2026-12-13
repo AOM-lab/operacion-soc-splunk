@@ -1,0 +1,365 @@
+diff --git a/ansible/agentes.yml b/ansible/agentes.yml
+index 4cf4221..3bdfb39 100644
+--- a/ansible/agentes.yml
++++ b/ansible/agentes.yml
+@@ -1,84 +1,10 @@
+-# Agentes de Wazuh en todas las maquinas del lab (Windows, ANS01 y los Ubuntu) y
+-# Sysmon en los Windows, con sus eventos enviados a Wazuh.
+-# Documentacion oficial de Wazuh: instalacion del agente en Windows y Linux,
+-# y configuracion centralizada (agent.conf del grupo default).
++# Sysmon en los Windows del lab (version para el lab de SOC con Splunk).
++# Sin agentes de Wazuh: los eventos de Sysmon los recogera el Universal
++# Forwarder de Splunk, que se instala a mano en el lab.
+ 
+-- name: MON01 - version del servidor y configuracion comun de los agentes
+-  hosts: MON01
+-  gather_facts: false
+-  tasks:
+-    - name: Version del servidor de Wazuh
+-      ansible.builtin.command: /var/ossec/bin/wazuh-control info -v
+-      register: version
+-      changed_when: false
+-
+-    - name: Guardar la version para el resto de maquinas
+-      ansible.builtin.set_fact:
+-        wazuh_version_agente: "{{ version.stdout | trim | regex_replace('^v', '') }}"
+-
+-    # Todos los agentes estan en el grupo default y reciben este archivo.
+-    # Los Windows envian ademas los eventos de Sysmon; DB01, APP01 y WEB01, los
+-    # registros de sus servicios (cada bloque se aplica segun el nombre del agente).
+-    # Cada bloque solo se escribe si su maquina esta en el inventario.
+-    - name: Configuracion centralizada del grupo default
+-      ansible.builtin.copy:
+-        dest: /var/ossec/etc/shared/default/agent.conf
+-        owner: wazuh
+-        group: wazuh
+-        mode: "0660"
+-        content: |
+-          <agent_config os="Windows">
+-            <localfile>
+-              <location>Microsoft-Windows-Sysmon/Operational</location>
+-              <log_format>eventchannel</log_format>
+-            </localfile>
+-          </agent_config>
+-          {% if 'DB01' in groups['all'] %}
+-          <!-- DB01 (fase 2): registro de PostgreSQL (conexiones y errores de acceso) -->
+-          <agent_config name="^DB01$">
+-            <localfile>
+-              <location>/var/log/postgresql/postgresql-{{ db_version }}-main.log</location>
+-              <log_format>postgresql_log</log_format>
+-            </localfile>
+-          </agent_config>
+-          {% endif %}
+-          {% if 'APP01' in groups['all'] %}
+-          <!-- APP01 (fase 2): Nginx y los eventos de la aplicacion (inicios de sesion, registros) -->
+-          <agent_config name="^APP01$">
+-            <localfile>
+-              <location>/var/log/nginx/access.log</location>
+-              <log_format>syslog</log_format>
+-            </localfile>
+-            <localfile>
+-              <location>/var/log/nginx/error.log</location>
+-              <log_format>syslog</log_format>
+-            </localfile>
+-            <localfile>
+-              <location>/var/log/trazabilidad/eventos.json</location>
+-              <log_format>json</log_format>
+-            </localfile>
+-          </agent_config>
+-          {% endif %}
+-          {% if 'WEB01' in groups['all'] %}
+-          <!-- WEB01 (complemento de la fase 3): Nginx del portal de clientes -->
+-          <agent_config name="^WEB01$">
+-            <localfile>
+-              <location>/var/log/nginx/access.log</location>
+-              <log_format>syslog</log_format>
+-            </localfile>
+-            <localfile>
+-              <location>/var/log/nginx/error.log</location>
+-              <log_format>syslog</log_format>
+-            </localfile>
+-          </agent_config>
+-          {% endif %}
+-        validate: /var/ossec/bin/verify-agent-conf -f %s
+-
+-- name: Windows - agente de Wazuh y Sysmon
++- name: Windows - Sysmon
+   hosts: windows
+   gather_facts: false
+-  vars:
+-    version_agente: "{{ hostvars['MON01'].wazuh_version_agente }}"
+   tasks:
+     - name: Carpeta de Sysmon
+       ansible.windows.win_file:
+@@ -123,7 +49,6 @@
+           - -i
+           - 'C:\Program Files\Sysmon\sysmonconfig.xml'
+       when: not servicio_sysmon.exists
+-      notify: Reiniciar el agente de Wazuh
+       # En Windows 11 26H2 (y en Windows Server 2025, segun Microsoft Q&A) la
+       # primera instalacion puede fallar con "wevtutil.exe returned failure" al
+       # registrar el manifiesto de eventos; el segundo intento funciona.
+@@ -145,96 +70,3 @@
+         name: Sysmon64
+         start_mode: auto
+         state: started
+-
+-    # El agente va despues de Sysmon: se suscribe a los canales de eventos al
+-    # arrancar y, si el canal de Sysmon aun no existe, falla con el error 15007
+-    # (ERROR_EVT_CHANNEL_NOT_FOUND) y no lo vuelve a intentar hasta reiniciarse.
+-    - name: Descargar el agente de Wazuh {{ version_agente }}
+-      ansible.windows.win_get_url:
+-        url: "https://packages.wazuh.com/4.x/windows/wazuh-agent-{{ version_agente }}-1.msi"
+-        dest: 'C:\Windows\Temp\wazuh-agent-{{ version_agente }}-1.msi'
+-        force: false
+-
+-    - name: Instalar el agente apuntando a MON01
+-      ansible.windows.win_package:
+-        path: 'C:\Windows\Temp\wazuh-agent-{{ version_agente }}-1.msi'
+-        arguments: '/q WAZUH_MANAGER="{{ wazuh_manager_ip }}" WAZUH_AGENT_NAME="{{ inventory_hostname }}"'
+-        creates_path: 'C:\Program Files (x86)\ossec-agent\wazuh-agent.exe'
+-
+-    - name: Servicio del agente arrancado y automatico
+-      ansible.windows.win_service:
+-        name: WazuhSvc
+-        start_mode: auto
+-        state: started
+-
+-  handlers:
+-    - name: Reiniciar el agente de Wazuh
+-      ansible.windows.win_service:
+-        name: WazuhSvc
+-        state: restarted
+-
+-- name: Ubuntu - agente de Wazuh
+-  # ANS01 y los Ubuntu del lab, salvo MON01 (es el servidor de Wazuh)
+-  hosts: "ANS01:linux:!MON01"
+-  gather_facts: false
+-  become: true
+-  vars:
+-    version_agente: "{{ hostvars['MON01'].wazuh_version_agente }}"
+-  pre_tasks:
+-    - name: Pausar las actualizaciones automaticas de Ubuntu
+-      ansible.builtin.import_tasks: tareas/apt-pausar.yml
+-  tasks:
+-    - name: Clave del repositorio de Wazuh
+-      ansible.builtin.shell: |
+-        curl -s https://packages.wazuh.com/key/GPG-KEY-WAZUH | gpg --no-default-keyring --keyring gnupg-ring:/usr/share/keyrings/wazuh.gpg --import
+-        chmod 644 /usr/share/keyrings/wazuh.gpg
+-      args:
+-        creates: /usr/share/keyrings/wazuh.gpg
+-
+-    - name: Repositorio de Wazuh
+-      ansible.builtin.copy:
+-        dest: /etc/apt/sources.list.d/wazuh.list
+-        content: "deb [signed-by=/usr/share/keyrings/wazuh.gpg] https://packages.wazuh.com/4.x/apt/ stable main\n"
+-
+-    - name: Instalar el agente en la version del servidor
+-      ansible.builtin.apt:
+-        name: "wazuh-agent={{ version_agente }}-1"
+-        update_cache: true
+-      environment:
+-        WAZUH_MANAGER: "{{ wazuh_manager_ip }}"
+-        WAZUH_AGENT_NAME: "{{ inventory_hostname }}"
+-
+-    # Wazuh recomienda no actualizar el agente por encima del servidor
+-    - name: Retener la version del agente
+-      ansible.builtin.dpkg_selections:
+-        name: wazuh-agent
+-        selection: hold
+-
+-    - name: Servicio del agente
+-      ansible.builtin.systemd_service:
+-        name: wazuh-agent
+-        enabled: true
+-        state: started
+-        daemon_reload: true
+-
+-  post_tasks:
+-    - name: Reanudar las actualizaciones automaticas de Ubuntu
+-      ansible.builtin.import_tasks: tareas/apt-reanudar.yml
+-
+-- name: Comprobacion en MON01
+-  hosts: MON01
+-  gather_facts: false
+-  tasks:
+-    - name: Agentes registrados y activos
+-      ansible.builtin.command: /var/ossec/bin/agent_control -l
+-      register: agentes
+-      changed_when: false
+-      # Un agente recien instalado tarda unos segundos en conectar (Pending:
+-      # registrado, pero aun sin terminar la conexion con el servidor).
+-      until: "'Never connected' not in agentes.stdout and 'Disconnected' not in agentes.stdout and 'Pending' not in agentes.stdout"
+-      retries: 12
+-      delay: 10
+-
+-    - name: Resultado
+-      ansible.builtin.debug:
+-        msg: "{{ agentes.stdout_lines }}"
+diff --git a/ansible/group_vars/firewall/reglas.yml b/ansible/group_vars/firewall/reglas.yml
+index 926ca14..d86a526 100644
+--- a/ansible/group_vars/firewall/reglas.yml
++++ b/ansible/group_vars/firewall/reglas.yml
+@@ -16,7 +16,7 @@ fw_alias:
+   - { nombre: admin_adm01, tipo: port,    contenido: [22, 3389, 5985, 5986],     desc: "SSH, RDP y WinRM" }
+   - { nombre: admin_ans01, tipo: port,    contenido: [22, 5985, 5986],           desc: "SSH y WinRM" }
+   - { nombre: web,         tipo: port,    contenido: [80, 443],                  desc: "Navegar" }
+-  - { nombre: wazuh,       tipo: port,    contenido: [1514, 1515],               desc: "Eventos y registro de agentes de Wazuh" }
++  - { nombre: splunk,      tipo: port,    contenido: [9997],                     desc: "Datos de los forwarders de Splunk" }
+ 
+ # Fase 2: alias de las copias (solo si existen las maquinas de la fase 2)
+ fw_alias_fase2:
+@@ -64,15 +64,15 @@ fw_reglas:
+   - { interfaz: opt1, proto: TCP/UDP, origen: dcs,         destino: "(self)", puerto: "53",  desc: "DC01 y DC02 reenvian DNS a FW01" }
+   - { interfaz: opt1, proto: UDP,     origen: 10.10.10.10, destino: "(self)", puerto: "123", desc: "DC01 (emulador PDC) toma la hora de FW01" }
+ 
+-  # --- Las redes con maquinas a MON01 (Wazuh). COPIAS (BKP01) entra con la
++  # --- Las redes con maquinas a MON01 (Splunk). COPIAS (BKP01) entra con la
+   # fase 2 y DMZ (WEB01) con la fase 3: hasta entonces esas redes estan vacias ---
+-  - { interfaz: opt1, proto: TCP, origen: opt1, destino: 10.10.30.20, puerto: wazuh, desc: "SERVIDORES a MON01 (Wazuh)" }
+-  - { interfaz: opt2, proto: TCP, origen: opt2, destino: 10.10.30.20, puerto: wazuh, desc: "TRABAJADORES a MON01 (Wazuh)" }
++  - { interfaz: opt1, proto: TCP, origen: opt1, destino: 10.10.30.20, puerto: splunk, desc: "SERVIDORES a MON01 (Splunk)" }
++  - { interfaz: opt2, proto: TCP, origen: opt2, destino: 10.10.30.20, puerto: splunk, desc: "TRABAJADORES a MON01 (Splunk)" }
+ 
+ # --- Fase 2 (servicios): solo se aplican si sus maquinas existen (estan en el inventario) ---
+ # En la fase 1 no hay ningun hueco abierto hacia servidores que no existen.
+ fw_reglas_fase2:
+-  - { interfaz: opt4, proto: TCP,     origen: opt4, destino: 10.10.30.20, puerto: wazuh, desc: "COPIAS a MON01 (Wazuh)" }
++  - { interfaz: opt4, proto: TCP,     origen: opt4, destino: 10.10.30.20, puerto: splunk, desc: "COPIAS a MON01 (Splunk)" }
+   - { interfaz: opt3, proto: TCP,     origen: 10.10.30.10, destino: 10.10.10.30, puerto: "5432", desc: "ADM01 administra la base de datos de DB01" }
+   - { interfaz: opt2, proto: TCP,     origen: opt2, destino: 10.10.10.20, puerto: "445", desc: "Trabajadores a FS01: carpetas" }
+   - { interfaz: opt2, proto: TCP,     origen: opt2, destino: 10.10.10.40, puerto: "443", desc: "Trabajadores a APP01: plataforma" }
+@@ -95,7 +95,7 @@ fw_reglas_web:
+   - { interfaz: opt5, proto: TCP/UDP, origen: 10.10.50.10, destino: "(self)",    puerto: "53",  desc: "WEB01 resuelve nombres con FW01" }
+   - { interfaz: opt5, proto: UDP,     origen: 10.10.50.10, destino: "(self)",    puerto: "123", desc: "WEB01 toma la hora de FW01" }
+   - { interfaz: opt5, proto: TCP,     origen: 10.10.50.10, destino: redes_lab, destino_no: true, puerto: web, desc: "WEB01 a internet (actualizaciones)" }
+-  - { interfaz: opt5, proto: TCP,     origen: opt5, destino: 10.10.30.20, puerto: wazuh, desc: "DMZ a MON01 (Wazuh)" }
++  - { interfaz: opt5, proto: TCP,     origen: opt5, destino: 10.10.30.20, puerto: splunk, desc: "DMZ a MON01 (Splunk)" }
+ # Destination NAT (antes "port forward"): el 443 de la IP de FW01 en la red
+ # Externa va a WEB01. La regla de paso es la primera de fw_reglas_web.
+ fw_dnat_web:
+diff --git a/ansible/mon01.yml b/ansible/mon01.yml
+index 04053ef..958d956 100644
+--- a/ansible/mon01.yml
++++ b/ansible/mon01.yml
+@@ -1,4 +1,4 @@
+-# MON01: disco, red del lab, hora y Wazuh (asistente oficial, todo en uno).
++# MON01: disco, red del lab y hora. Lab de SOC con Splunk: sin Wazuh (Splunk se instala a mano).
+ # Requisito: el disco de datos de Hyper-V (lo anade Vagrant al hacer up).
+ 
+ - name: MON01 - sistema
+@@ -77,79 +77,3 @@
+       ansible.builtin.service:
+         name: systemd-timesyncd
+         state: restarted
+-
+-- name: MON01 - Wazuh
+-  hosts: MON01
+-  gather_facts: false
+-  tasks:
+-    - name: Descargar el asistente de instalacion de Wazuh {{ wazuh_version }}
+-      ansible.builtin.get_url:
+-        url: "{{ wazuh_instalador_url }}"
+-        dest: /root/wazuh-install.sh
+-        mode: "0700"
+-
+-    - name: Pausar las actualizaciones automaticas de Ubuntu
+-      ansible.builtin.import_tasks: tareas/apt-pausar.yml
+-
+-    # Si un intento anterior fallo a medias, el indexador queda instalado y el
+-    # asistente se niega a seguir ("Wazuh indexer already installed"): hay que
+-    # relanzarlo con -o (sobrescribir), como indica el propio asistente
+-    - name: Comprobar si quedo una instalacion de Wazuh a medias
+-      ansible.builtin.shell: dpkg-query -W -f='${Status}' wazuh-indexer 2>/dev/null || true
+-      register: indexer_previo
+-      changed_when: false
+-
+-    # Tarda entre 10 y 20 minutos. Solo se ejecuta si Wazuh no esta instalado.
+-    - name: Instalar Wazuh (todo en uno)
+-      ansible.builtin.command:
+-        cmd: "bash /root/wazuh-install.sh -a{{ ' -o' if 'install ok installed' in indexer_previo.stdout else '' }}"
+-        chdir: /root
+-        creates: /var/ossec/bin/wazuh-control
+-      async: 3600
+-      poll: 30
+-
+-    # Los paquetes descargados durante la instalacion (1,8 GB) ya no hacen falta
+-    - name: Vaciar la cache de apt
+-      ansible.builtin.command: apt-get clean
+-      changed_when: false
+-
+-    # Contrasena fija de admin (credenciales del lab) con la herramienta
+-    # oficial de Wazuh. En un despliegue todo en uno, la herramienta actualiza
+-    # tambien los sitios que la usan (Filebeat). Solo se cambia si no funciona ya.
+-    - name: Comprobar la contrasena de admin
+-      ansible.builtin.uri:
+-        url: https://127.0.0.1:9200
+-        user: admin
+-        password: "{{ wazuh_admin_password }}"
+-        force_basic_auth: true
+-        validate_certs: false
+-        status_code: [200, 401]
+-      register: prueba_admin
+-
+-    - name: Fijar la contrasena de admin
+-      ansible.builtin.command: >
+-        bash /usr/share/wazuh-indexer/plugins/opensearch-security/tools/wazuh-passwords-tool.sh
+-        -u admin -p {{ wazuh_admin_password }}
+-      when: prueba_admin.status == 401
+-
+-    - name: Reiniciar Filebeat y el panel tras el cambio
+-      ansible.builtin.service:
+-        name: "{{ item }}"
+-        state: restarted
+-      loop: [filebeat, wazuh-dashboard]
+-      when: prueba_admin.status == 401
+-
+-    - name: Filebeat conecta con el indexador
+-      ansible.builtin.command: filebeat test output
+-      register: filebeat
+-      changed_when: false
+-      failed_when: "'talk to server... OK' not in filebeat.stdout"
+-
+-    - name: Acceso al panel
+-      ansible.builtin.debug:
+-        msg: "https://{{ ip_lab }} (desde la red de Gestion) - usuario admin - contrasena en credenciales.yml (wazuh_admin_password)"
+-
+-  post_tasks:
+-    - name: Reanudar las actualizaciones automaticas de Ubuntu
+-      ansible.builtin.import_tasks: tareas/apt-reanudar.yml
+-
+diff --git a/desplegar.ps1 b/desplegar.ps1
+index 879b0c7..7f07b44 100644
+--- a/desplegar.ps1
++++ b/desplegar.ps1
+@@ -7,7 +7,7 @@
+ #   .\desplegar.ps1 -SinCerrar                   deja conectadas las tarjetas del Default Switch
+ #
+ # Fase 1, nucleo (la empresa existe): FW01, ANS01, DC01, DC02, ADM01, PC01 y
+-#   MON01. Red segmentada, dominio con dos DC, DHCP, usuarios, GPO y Wazuh.
++#   MON01. Red segmentada, dominio con dos DC, DHCP, usuarios y GPO (sin Wazuh: lab de SOC con Splunk).
+ # Fase 2, servicios (la empresa trabaja): CA01, FS01, DB01, APP01 y BKP01. PKI,
+ #   carpetas por departamento, plataforma de trazabilidad y copias de seguridad.
+ # Fase 3, complementos (la empresa se expone; opcionales): PCs (PC02 y PC03),
+@@ -178,7 +178,7 @@ if ($Complementos -contains 'Web') {
+     Playbook 'web01.yml'
+ }
+ 
+-Paso 'Monitorizacion: agentes de Wazuh y Sysmon'
++Paso 'Monitorizacion: Sysmon (Splunk se instala a mano)'
+ Playbook 'agentes.yml'
+ 
+ Paso 'ADM01: herramientas de administracion (RSAT)'
+diff --git a/lab.ps1 b/lab.ps1
+index c2e84a6..9316144 100644
+--- a/lab.ps1
++++ b/lab.ps1
+@@ -21,7 +21,7 @@ function Preguntar([string]$texto) {
+ function Desplegar-Fase1 {
+     Write-Host ''
+     Write-Host 'Fase 1, nucleo (la empresa existe): FW01, ANS01, DC01, DC02, ADM01, PC01 y MON01.'
+-    Write-Host 'Red segmentada, dominio con dos DC, DHCP, usuarios, GPO y Wazuh. 27 GB RAM.'
++    Write-Host 'Red segmentada, dominio con dos DC, DHCP, usuarios, GPO y Sysmon (Splunk se instala a mano). 27 GB RAM.'
+     Write-Host 'Si el lab ya existe, no borra nada: solo completa lo que falte de la fase 1.'
+     if (Preguntar 'Empezar') { & .\desplegar.ps1 -Fase 1 }
+ }

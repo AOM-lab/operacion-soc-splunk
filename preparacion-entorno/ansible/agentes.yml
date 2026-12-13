@@ -1,0 +1,72 @@
+# Sysmon en los Windows del lab (version para el lab de SOC con Splunk).
+# Sin agentes de Wazuh: los eventos de Sysmon los recogera el Universal
+# Forwarder de Splunk, que se instala a mano en el lab.
+
+- name: Windows - Sysmon
+  hosts: windows
+  gather_facts: false
+  tasks:
+    - name: Carpeta de Sysmon
+      ansible.windows.win_file:
+        path: 'C:\Program Files\Sysmon'
+        state: directory
+
+    - name: Descargar Sysmon (Sysinternals)
+      ansible.windows.win_get_url:
+        url: "{{ sysmon_url }}"
+        dest: 'C:\Program Files\Sysmon\Sysmon.zip'
+        force: false
+
+    - name: Descomprimir Sysmon
+      ansible.windows.win_powershell:
+        error_action: stop
+        script: |
+          $Ansible.Changed = $false
+          if (-not (Test-Path 'C:\Program Files\Sysmon\Sysmon64.exe')) {
+              Expand-Archive 'C:\Program Files\Sysmon\Sysmon.zip' -DestinationPath 'C:\Program Files\Sysmon' -Force
+              $Ansible.Changed = $true
+          }
+
+    - name: Configuracion de Sysmon (sysmon-modular, perfil Balanced)
+      ansible.windows.win_copy:
+        src: files/sysmon/sysmonconfig.xml
+        dest: 'C:\Program Files\Sysmon\sysmonconfig.xml'
+      register: config_sysmon
+
+    # Sysmon escribe su cabecera por stderr. Windows PowerShell 5.1 convierte esa
+    # salida en un error (NativeCommandError) cuando se ejecuta por WinRM, asi que
+    # se lanza con win_command, que solo mira el codigo de salida.
+    - name: Estado del servicio de Sysmon
+      ansible.windows.win_service_info:
+        name: Sysmon64
+      register: servicio_sysmon
+
+    - name: Instalar Sysmon con la configuracion
+      ansible.windows.win_command:
+        argv:
+          - 'C:\Program Files\Sysmon\Sysmon64.exe'
+          - -accepteula
+          - -i
+          - 'C:\Program Files\Sysmon\sysmonconfig.xml'
+      when: not servicio_sysmon.exists
+      # En Windows 11 26H2 (y en Windows Server 2025, segun Microsoft Q&A) la
+      # primera instalacion puede fallar con "wevtutil.exe returned failure" al
+      # registrar el manifiesto de eventos; el segundo intento funciona.
+      register: instalar_sysmon
+      until: instalar_sysmon is succeeded
+      retries: 3
+      delay: 15
+
+    - name: Cargar la configuracion nueva en Sysmon
+      ansible.windows.win_command:
+        argv:
+          - 'C:\Program Files\Sysmon\Sysmon64.exe'
+          - -c
+          - 'C:\Program Files\Sysmon\sysmonconfig.xml'
+      when: servicio_sysmon.exists and config_sysmon is changed
+
+    - name: Servicio de Sysmon arrancado y automatico
+      ansible.windows.win_service:
+        name: Sysmon64
+        start_mode: auto
+        state: started
