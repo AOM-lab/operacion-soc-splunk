@@ -31,6 +31,7 @@ function Desplegar-Fase2 {
     Write-Host 'Fases 1 y 2. La fase 2, servicios (la empresa trabaja), anade CA01, FS01, DB01, APP01 y BKP01:'
     Write-Host 'PKI, carpetas por departamento, plataforma de trazabilidad y copias. 42 GB RAM.'
     Write-Host 'Si ya tienes la fase 1 desplegada, la amplia sin borrarla.'
+    Write-Host 'Version del lab de SOC: sin Wazuh. Sysmon en los Windows; Splunk se instala a mano.'
     if (Preguntar 'Empezar') { & .\desplegar.ps1 -Fase 2 }
 }
 

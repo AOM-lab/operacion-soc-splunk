@@ -45,7 +45,7 @@ El lab parte de la infraestructura de [Despliegue automatizado](https://github.c
 | `ansible/agentes.yml` | Se quitan los agentes de Wazuh y se mantiene Sysmon | Los eventos de Sysmon los recoge el Universal Forwarder de Splunk |
 | `ansible/group_vars/firewall/reglas.yml` | Los puertos 1514 y 1515 pasan a ser el 9997 | Es el puerto por el que los forwarders envían a Splunk |
 | `desplegar.ps1` | El paso se llama "Monitorizacion: Sysmon" | Coherencia con el cambio |
-| `lab.ps1` | La descripción de la fase 1 ya no menciona Wazuh | Coherencia con el cambio |
+| `lab.ps1` | Las descripciones de las fases 1 y 2 indican que no hay Wazuh y que Splunk se instala a mano | Que se vea al desplegar qué versión del lab se instala |
 
 Cada línea modificada está en [`cambios-despliegue.diff`](cambios-despliegue.diff). La carpeta `preparacion-entorno` contiene solo los archivos que se copian, para que el comando del paso 3 no deje nada más en el despliegue.
 

@@ -351,7 +351,7 @@ index 879b0c7..7f07b44 100644
  
  Paso 'ADM01: herramientas de administracion (RSAT)'
 diff --git a/lab.ps1 b/lab.ps1
-index c2e84a6..9316144 100644
+index c2e84a6..9279d5b 100644
 --- a/lab.ps1
 +++ b/lab.ps1
 @@ -21,7 +21,7 @@ function Preguntar([string]$texto) {
@@ -363,3 +363,11 @@ index c2e84a6..9316144 100644
      Write-Host 'Si el lab ya existe, no borra nada: solo completa lo que falte de la fase 1.'
      if (Preguntar 'Empezar') { & .\desplegar.ps1 -Fase 1 }
  }
+@@ -31,6 +31,7 @@ function Desplegar-Fase2 {
+     Write-Host 'Fases 1 y 2. La fase 2, servicios (la empresa trabaja), anade CA01, FS01, DB01, APP01 y BKP01:'
+     Write-Host 'PKI, carpetas por departamento, plataforma de trazabilidad y copias. 42 GB RAM.'
+     Write-Host 'Si ya tienes la fase 1 desplegada, la amplia sin borrarla.'
++    Write-Host 'Version del lab de SOC: sin Wazuh. Sysmon en los Windows; Splunk se instala a mano.'
+     if (Preguntar 'Empezar') { & .\desplegar.ps1 -Fase 2 }
+ }
+ 
